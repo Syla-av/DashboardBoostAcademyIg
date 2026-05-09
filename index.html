@@ -8,7 +8,7 @@
   <script src="/_sdk/data_sdk.js"></script>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://cdn.jsdelivr.net/npm/lucide@0.263.0/dist/umd/lucide.min.js"></script>
-  <script src="instagram-config.js"></script>
+  <script src="instagram-graph-config.js"></script>
   <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;family=Instrument+Serif&amp;display=swap" rel="stylesheet">
   <style>
   :root {
@@ -944,15 +944,14 @@
     if (currentTab === 'insights') renderInsights();
   }
 
-  // ============= INSTAGRAM INTEGRATION - TOKEN PERMANENTE =============
+  // ============= INSTAGRAM GRAPH API INTEGRATION =============
   async function connectInstagram() {
-    // Con token permanente, siempre intentamos sincronizar directamente
-    try {
+    // Verificar si ya está autenticado
+    if (InstagramGraphAPI.checkAuth()) {
       await syncInstagramData();
-    } catch (error) {
-      console.error('Error syncing Instagram data:', error);
-      showToast('Error de conexión con Instagram: ' + error.message, 'error');
-      updateInstagramButton(false);
+    } else {
+      // Iniciar flujo OAuth
+      InstagramGraphAPI.initiateAuth();
     }
   }
 
@@ -960,27 +959,32 @@
     showToast('Sincronizando datos de Instagram...', 'info');
     
     try {
-      // Obtener medios de Instagram directamente (sin OAuth)
-      const mediaData = await getInstagramMedia(50);
-      
-      if (!mediaData || mediaData.length === 0) {
-        throw new Error('No se encontraron publicaciones. Verifica que el token sea válido y tengas una cuenta Business.');
+      // Verificar autenticación
+      if (!InstagramGraphAPI.checkAuth()) {
+        throw new Error('No estás autenticado. Conecta tu cuenta primero.');
       }
 
-      // Obtener insights para cada medio (si está disponible)
+      // Obtener medios con métricas de Instagram Graph API
+      const mediaData = await InstagramGraphAPI.getMediaWithMetrics(50);
+      
+      if (!mediaData || mediaData.length === 0) {
+        throw new Error('No se encontraron publicaciones. Verifica que tengas una cuenta Business con contenido.');
+      }
+
+      // Obtener insights detallados para cada medio
       const insightsPromises = mediaData.map(async (media) => {
         try {
-          return await getMediaInsights(media.id);
+          return await InstagramGraphAPI.getMediaInsights(media.id, ['impressions', 'reach', 'engagement', 'saves', 'shares']);
         } catch (error) {
           console.warn(`No se pudieron obtener insights para ${media.id}:`, error);
-          return [];
+          return null;
         }
       });
       
       const allInsights = await Promise.all(insightsPromises);
 
-      // Transformar datos al formato del dashboard
-      const transformedData = transformInstagramData(mediaData, allInsights);
+      // Transformar datos al formato del dashboard usando Graph API
+      const transformedData = InstagramGraphAPI.transformData(mediaData, allInsights);
 
       // Guardar cada publicación en el sistema
       let savedCount = 0;
@@ -1010,6 +1014,8 @@
       
     } catch (error) {
       console.error('Error en syncInstagramData:', error);
+      showToast('Error: ' + error.message, 'error');
+      updateInstagramButton(false);
       throw error;
     }
   }
@@ -1017,7 +1023,9 @@
   function updateInstagramButton(connected) {
     const btn = document.getElementById('instagramConnectBtn');
     if (connected) {
-      btn.innerHTML = '<i data-lucide="instagram" style="color:#E1306C;"></i> <span class="hidden sm:inline">Conectado</span>';
+      const authState = InstagramGraphAPI.authState();
+      const username = authState.user?.name || 'Conectado';
+      btn.innerHTML = `<i data-lucide="instagram" style="color:#E1306C;"></i> <span class="hidden sm:inline">${username}</span>`;
       btn.classList.add('bg-green-500/20', 'border-green-500/50');
       btn.onclick = syncInstagramData;
     } else {
@@ -1028,10 +1036,33 @@
     lucide.createIcons();
   }
 
-  // Verificar conexión al iniciar (token permanente siempre disponible)
+  // Verificar conexión al iniciar usando Instagram Graph API
   function checkInstagramConnection() {
-    // Con token permanente, asumimos conexión disponible
-    updateInstagramButton(true);
+    const isConnected = InstagramGraphAPI.checkAuth();
+    updateInstagramButton(isConnected);
+    
+    // Si hay parámetros de OAuth en la URL, manejar el callback
+    const urlParams = new URLSearchParams(window.location.search);
+    const code = urlParams.get('code');
+    const state = urlParams.get('state');
+    
+    if (code && state) {
+      // Limpiar URL
+      window.history.replaceState({}, document.title, window.location.pathname);
+      
+      // Manejar callback de OAuth
+      InstagramGraphAPI.handleCallback(code, state)
+        .then(() => {
+          showToast('¡Conectado exitosamente a Instagram!', 'success');
+          updateInstagramButton(true);
+          syncInstagramData();
+        })
+        .catch(error => {
+          console.error('Error en OAuth callback:', error);
+          showToast('Error al conectar con Instagram: ' + error.message, 'error');
+          updateInstagramButton(false);
+        });
+    }
   }
 
   // INIT
